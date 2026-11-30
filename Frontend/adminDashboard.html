@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Admin dashboard</title>
+    <title>Admin dashboard · Radio RNC</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -29,9 +29,10 @@
 
         <div class="card">
         <h2>People</h2>
+        <p id="cardSummary" class="muted"></p>
         <div class="table-wrap">
             <table>
-            <thead><tr><th>Name</th><th>Google email</th><th>Role</th><th>RFID card ID</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>Google email</th><th>Role</th><th>Has card</th><th>RFID card ID</th><th></th></tr></thead>
             <tbody id="members"></tbody>
             </table>
         </div>
@@ -80,12 +81,23 @@
                 <td>${esc(m.name)}${m.id === session.user.id ? ' (you)' : ''}</td>
                 <td>${esc(m.email)}</td>
                 <td>${m.role === 'admin' ? 'Admin' : 'Member'}</td>
+                <td>${m.pending ? '—' : m.card_uid ? '<span class="available">Yes</span>' : '<span class="unavailable">No</span>'}</td>
                 <td>${m.pending ? '—' : `
                     <input id="card-${m.id}" value="${esc(m.card_uid)}" placeholder="No card" style="width:110px;display:inline-block;margin:0">
                     <button class="small" onclick="handleSaveCard('${m.id}')">Save</button>
                     ${m.card_uid ? `<button class="secondary small" onclick="handleRemoveCard('${m.id}')">Unassign</button>` : ''}`}</td>
                 <td>${m.id === session.user.id ? '' : `<button class="danger small" onclick="handleRemoveMember('${m.id}')">Remove</button>`}</td>
                 </tr>`).join('');
+
+        // Count who still needs a card (people who haven't signed in yet can't get one until they do)
+        const signedIn = members.filter(m => !m.pending);
+        const missing = signedIn.filter(m => !m.card_uid);
+        const invited = members.length - signedIn.length;
+        document.getElementById('cardSummary').textContent =
+            (missing.length
+            ? `${missing.length} of ${signedIn.length} people don't have an RFID card yet: ${missing.map(m => m.name).join(', ')}.`
+            : signedIn.length ? `Everyone who has signed in has an RFID card.` : '') +
+            (invited ? ` ${invited} invited ${invited === 1 ? 'person' : 'people'} can get a card after signing in.` : '');
         }
 
         async function handleAddMember() {

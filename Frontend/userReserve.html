@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Reservations</title>
+    <title>Reserve · Radio RNC</title>
     <link rel="stylesheet" href="style.css">
 
 </head>
@@ -26,34 +26,38 @@
             <label id="buildingLabel" hidden>Building <select id="viewBuilding" onchange="showSchedule()"></select></label>
         </div>
         <div class="table-wrap" id="schedule"></div>
-        <p class="muted">Click a green slot to start a booking. This page updates by itself.</p>
+        <p class="muted">Click a green slot to start a booking there. This page updates by itself.</p>
         </div>
 
         <div class="card">
         <h2>Rooms and equipment</h2>
         <div class="table-wrap">
             <table>
-            <thead><tr><th>Name</th><th>Type</th><th>Hours</th><th>Right now</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>Type</th><th>Hours</th><th>Max booking</th><th>Right now</th><th></th></tr></thead>
             <tbody id="resources"></tbody>
             </table>
         </div>
         </div>
 
         <div class="card" id="bookingCard">
-        <h2>Reserve</h2>
-        <div class="row">
-            <label>Resource <select id="resource" onchange="showBookedTimes()"></select></label>
-            <label>Date <input id="date" type="date" onchange="showBookedTimes()"></label>
-        </div>
-        <div class="row">
-            <label>Start time <input id="start" type="time"></label>
-            <label>End time <input id="end" type="time"></label>
-        </div>
-        <button onclick="handleReserve()">Reserve</button>
-        <p id="msg" class="msg"></p>
+        <h2 id="bookTitle">Book</h2>
+        <p class="muted" id="bookHint">Choose a room or piece of equipment above to see its calendar.</p>
 
-        <h2 style="margin-top:16px">Already booked that day</h2>
-        <ul id="booked" class="muted"></ul>
+        <div id="bookArea" hidden>
+            <div class="cal-head">
+            <button class="secondary small" id="prevBtn" onclick="changeMonth(-1)" aria-label="Previous month">‹</button>
+            <h3 id="monthTitle"></h3>
+            <button class="secondary small" id="nextBtn" onclick="changeMonth(1)" aria-label="Next month">›</button>
+            </div>
+            <div class="table-wrap" id="calendar"></div>
+
+            <h2 id="dayTitle" style="margin-top:16px"></h2>
+            <p class="muted" id="dayHint"></p>
+            <div id="blocks"></div>
+            <p class="summary" id="summary"></p>
+            <button id="confirmBtn" onclick="handleConfirm()" hidden>Confirm reservation</button>
+        </div>
+        <p id="msg" class="msg"></p>
         </div>
     </main>
 
@@ -63,23 +67,30 @@
     <script>
         let session;
         let resources = [];
+        let chosenId = '';          // the resource being booked
+        let calYear, calMonth;      // the month shown in the calendar (month is 0–11)
+        let chosenDay = '';         // the day shown below the calendar, "YYYY-MM-DD"
+        let monthBookings = [];     // the chosen resource's reservations in the shown month
+        let slots = [];             // the chosen day's 30-minute blocks
+        let selection = null;       // { start, end }: indexes of the selected blocks
 
         async function start() {
         session = await requireLogin('user');
         showHeader(session, 'userReserve.html');
-        for (const id of ['date', 'viewDate']) {
-            document.getElementById(id).value = today();
-            document.getElementById(id).min = today();
-        }
+        document.getElementById('viewDate').value = today();
+        document.getElementById('viewDate').min = today();
+        const now = new Date();
+        calYear = now.getFullYear();
+        calMonth = now.getMonth();
         await refresh();
         liveUpdates(session.org.id, refresh);   // redraw when anything changes (FR14)
         }
 
-        // Redraw everything on the page
+        // Redraw everything on the page (keeps the chosen resource, day and blocks)
         async function refresh() {
         await showResources();
         await showSchedule();
-        await showBookedTimes();
+        await showBooking();
         }
 
         // Draw the color-coded schedule for the chosen date, type and building (FR9)
@@ -99,26 +110,15 @@
         drawSchedule('schedule', shown, reservations, date, 'pickSlot');
         }
 
-        // A green slot was clicked → fill in the booking form (1 hour, or less if the resource's limit or hours are shorter)
+        // A green slot in the schedule was clicked → open that resource's calendar on that day, with that block selected
         async function pickSlot(resourceId, time) {
-        const r = resources.find(x => x.id === resourceId);
-        const [h, m] = time.split(':').map(Number);
-        let endMin = Math.min(h * 60 + m + Math.min(60, r.max_hold_minutes), Number(r.close_time.slice(0, 2)) * 60 + Number(r.close_time.slice(3, 5)));
-        const end = String(Math.floor(endMin / 60)).padStart(2, '0') + ':' + String(endMin % 60).padStart(2, '0');
-        document.getElementById('resource').value = resourceId;
-        document.getElementById('date').value = document.getElementById('viewDate').value;
-        document.getElementById('start').value = time;
-        document.getElementById('end').value = end;
-        showMessage('msg', 'Check the times, then click Reserve.', false);
-        await showBookedTimes();
-        document.getElementById('bookingCard').scrollIntoView({ behavior: 'smooth' });
+        await chooseResource(resourceId, document.getElementById('viewDate').value, time);
         }
 
-        // Draw the resources table and fill the Resource dropdown
+        // Draw the resources table
         async function showResources() {
         resources = await listResources(session.org.id);
         const reservations = await listReservations({ orgId: session.org.id, date: today() });
-
         document.getElementById('resources').innerHTML = resources.map(r => {
             const status = resourceStatus(r, reservations);
             return `
@@ -126,56 +126,180 @@
                 <td>${esc(r.name)}</td>
                 <td>${r.type === 'room' ? 'Room' : 'Equipment'}</td>
                 <td>${formatTime(r.open_time)} – ${formatTime(r.close_time)}</td>
+                <td>${lengthText(r.max_hold_minutes)}</td>
                 <td class="${status.cssClass}">${status.text}</td>
-                <td>${r.status === 'available' ? `<button class="small" onclick="handleChoose('${r.id}')">Choose</button>` : ''}</td>
+                <td>${r.status === 'available'
+                ? `<button class="small${r.id === chosenId ? ' secondary' : ''}" onclick="chooseResource('${r.id}')">${r.id === chosenId ? 'Chosen' : 'Book'}</button>` : ''}</td>
             </tr>`;
-        }).join('') || '<tr><td colspan="5" class="muted">No resources yet.</td></tr>';
-
-        // Only available resources can be picked in the form
-        const select = document.getElementById('resource');
-        const chosen = select.value;
-        select.innerHTML = resources.filter(r => r.status === 'available')
-            .map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
-        if (chosen) select.value = chosen;
+        }).join('') || '<tr><td colspan="6" class="muted">No resources yet.</td></tr>';
         }
 
-        // "Choose" button in the table → select that resource in the form
-        async function handleChoose(resourceId) {
-        document.getElementById('resource').value = resourceId;
-        await showBookedTimes();
+        // Pick which resource to book. date and time are optional (they come from the schedule).
+        async function chooseResource(resourceId, date, time) {
+        chosenId = resourceId;
+        selection = null;
+        showMessage('msg', '', false);
+        if (date) {
+            const [y, m] = date.split('-').map(Number);
+            calYear = y; calMonth = m - 1; chosenDay = date;
+        } else {
+            const now = new Date();
+            calYear = now.getFullYear(); calMonth = now.getMonth(); chosenDay = '';
+        }
+        await showResources();
+        await showBooking();
+        if (time) {
+            const i = slots.findIndex(s => s.time === time);
+            if (i >= 0 && slots[i].state === 'available') { selection = { start: i, end: i }; showDay(); }
+        }
         document.getElementById('bookingCard').scrollIntoView({ behavior: 'smooth' });
         }
 
-        // List the times already taken for the chosen resource and date
-        async function showBookedTimes() {
-        const resourceId = document.getElementById('resource').value;
-        const date = document.getElementById('date').value;
-        const list = document.getElementById('booked');
-        if (!resourceId || !date) { list.innerHTML = ''; return; }
-        const booked = await listReservations({ orgId: session.org.id, resourceId, date });
-        list.innerHTML = booked.length
-            ? booked.map(r => `<li>${formatTime(r.start_time)} – ${formatTime(r.end_time)}${r.user_id === session.user.id ? ' (yours)' : ''}</li>`).join('')
-            : '<li>Nothing booked yet.</li>';
+        // Draw the month calendar and the chosen day for the chosen resource
+        async function showBooking() {
+        const r = resources.find(x => x.id === chosenId);
+        if (!r || r.status !== 'available') {
+            if (chosenId) showMessage('msg', 'That resource can\'t be booked right now.', true);
+            chosenId = ''; chosenDay = ''; selection = null;
+            document.getElementById('bookArea').hidden = true;
+            document.getElementById('bookHint').hidden = false;
+            document.getElementById('bookTitle').textContent = 'Book';
+            return;
+        }
+        document.getElementById('bookArea').hidden = false;
+        document.getElementById('bookHint').hidden = true;
+        document.getElementById('bookTitle').textContent = `Book ${r.name}`;
+
+        const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+        monthBookings = await listReservations({
+            orgId: session.org.id, resourceId: r.id,
+            from: dateText(calYear, calMonth, 1), to: dateText(calYear, calMonth, daysInMonth)
+        });
+
+        // Month title and arrows: from this month up to the month that's 30 days ahead
+        const now = new Date();
+        document.getElementById('monthTitle').textContent =
+            new Date(calYear, calMonth, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+        document.getElementById('prevBtn').disabled = calYear < now.getFullYear() || (calYear === now.getFullYear() && calMonth <= now.getMonth());
+        document.getElementById('nextBtn').disabled = new Date(calYear, calMonth + 1, 1) > new Date(now.getTime() + BOOKING_DAYS_AHEAD * 24 * 60 * 60 * 1000);
+
+        // No day picked yet → open the first day that still has free times
+        if (!chosenDay) {
+            for (let d = 1; d <= daysInMonth; d++) {
+            const date = dateText(calYear, calMonth, d);
+            const a = dayAvailability(r, monthBookings, date);
+            if (a.color !== 'grey' && a.free > 0) { chosenDay = date; break; }
+            }
+        }
+        drawMonth('calendar', r, monthBookings, calYear, calMonth, chosenDay, 'pickDay');
+        showDay();
         }
 
-        async function handleReserve() {
-        const resourceId = document.getElementById('resource').value;
-        const date = document.getElementById('date').value;
-        const start = document.getElementById('start').value;
-        const end = document.getElementById('end').value;
+        // Draw the chosen day's blocks, the selection summary and the Confirm button
+        function showDay() {
+        const r = resources.find(x => x.id === chosenId);
+        const confirmBtn = document.getElementById('confirmBtn');
+        if (!r || !chosenDay) {
+            document.getElementById('dayTitle').textContent = '';
+            document.getElementById('dayHint').textContent = 'Pick a day in the calendar.';
+            document.getElementById('blocks').innerHTML = '';
+            document.getElementById('summary').textContent = '';
+            confirmBtn.hidden = true;
+            return;
+        }
+        slots = daySlots(r, monthBookings, chosenDay);
+        // Keep the selection only if every selected block is still free (someone may have just booked it)
+        if (selection && !slots.slice(selection.start, selection.end + 1).every(s => s.state === 'available')) {
+            selection = null;
+            showMessage('msg', 'Someone just booked part of the time you picked. Please choose again.', true);
+        }
+        document.getElementById('dayTitle').textContent = new Date(`${chosenDay}T00:00:00`)
+            .toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+        document.getElementById('dayHint').textContent =
+            `Click a free block to start, then click a later block to make it longer (up to ${lengthText(r.max_hold_minutes)}). ` +
+            'All the blocks you pick are booked as one reservation.';
+        drawDayBlocks('blocks', slots, selection, session.user.id, 'pickBlock');
+
+        if (selection) {
+            const startTime = slots[selection.start].time;
+            const endTime = minutesToTime(toMinutes(slots[selection.end].time) + 30);
+            const minutes = (selection.end - selection.start + 1) * 30;
+            document.getElementById('summary').textContent =
+            `${formatDate(chosenDay)} · ${formatTime(startTime)} – ${formatTime(endTime)} · ${lengthText(minutes)}`;
+            confirmBtn.hidden = false;
+        } else {
+            document.getElementById('summary').textContent = '';
+            confirmBtn.hidden = true;
+        }
+        }
+
+        // A day in the calendar was clicked
+        function pickDay(date) {
+        chosenDay = date;
+        selection = null;
+        showMessage('msg', '', false);
+        const r = resources.find(x => x.id === chosenId);
+        drawMonth('calendar', r, monthBookings, calYear, calMonth, chosenDay, 'pickDay');
+        showDay();
+        }
+
+        // A free block was clicked. Rules:
+        // - first click picks a start block; clicking it again clears it
+        // - clicking a later block extends the booking to it, if every block in between is free and
+        //   the total isn't longer than the resource's max booking length
+        // - clicking an earlier block (or past a booked block) starts a new selection there
+        function pickBlock(i) {
+        const r = resources.find(x => x.id === chosenId);
+        const maxBlocks = Math.max(1, Math.floor(r.max_hold_minutes / 30));
+        showMessage('msg', '', false);
+        if (!selection || i < selection.start) {
+            selection = { start: i, end: i };
+        } else if (i === selection.start && selection.end === selection.start) {
+            selection = null;
+        } else if (!slots.slice(selection.start, i + 1).every(s => s.state === 'available')) {
+            selection = { start: i, end: i };
+            showMessage('msg', 'A booking has to be one continuous stretch of free blocks, so a new selection was started.', true);
+        } else if (i - selection.start + 1 > maxBlocks) {
+            showMessage('msg', `${r.name} can be booked for at most ${lengthText(r.max_hold_minutes)} at a time.`, true);
+        } else {
+            selection = { start: selection.start, end: i };
+        }
+        showDay();
+        }
+
+        // Book the selected blocks as one reservation
+        async function handleConfirm() {
+        if (!selection) return;
+        const r = resources.find(x => x.id === chosenId);
+        const startTime = slots[selection.start].time;
+        const endTime = minutesToTime(toMinutes(slots[selection.end].time) + 30);
+        const btn = document.getElementById('confirmBtn');
+        btn.disabled = true;
         try {
-            await reserve(session.org.id, session.user.id, resourceId, date, start, end);
-            showMessage('msg', 'Reserved! You can see it on your Home page.', false);
-            document.getElementById('start').value = '';
-            document.getElementById('end').value = '';
+            await reserve(session.org.id, session.user.id, chosenId, chosenDay, startTime, endTime);
+            selection = null;
+            showMessage('msg', `Reserved ${r.name}, ${formatDate(chosenDay)} ${formatTime(startTime)} – ${formatTime(endTime)}. You can see it on your Home page.`, false);
         } catch (error) {
+            selection = null;
             showMessage('msg', error.message, true);
         }
+        btn.disabled = false;
         await refresh();
+        }
+
+        // Previous / next month
+        async function changeMonth(step) {
+        calMonth += step;
+        if (calMonth < 0) { calMonth = 11; calYear--; }
+        if (calMonth > 11) { calMonth = 0; calYear++; }
+        chosenDay = '';
+        selection = null;
+        showMessage('msg', '', false);
+        await showBooking();
         }
 
         start();
     </script>
-    
+
 </body>
 </html>

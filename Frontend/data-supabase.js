@@ -235,11 +235,12 @@ async function listUsers(orgId) {
   // RFID card for each person (FR20). Admins can read their members' cards.
   const ids = people.map(p => p.id);
   if (ids.length) {
-    const cards = await sb.from('rfid_cards').select('uid, user_id').in('user_id', ids);
+    const cards = await sb.from('rfid_cards').select('uid, user_id, assigned_at').in('user_id', ids);
     check(cards.error);
     for (const p of people) {
       const card = cards.data.find(c => c.user_id === p.id);
       p.card_uid = card ? card.uid : '';
+      p.card_assigned_at = card && card.assigned_at ? fromTimestamp(card.assigned_at) : null;   // { date, time } or null
     }
   }
   const order = p => (p.pending ? 2 : p.role === 'admin' ? 0 : 1);
@@ -283,6 +284,53 @@ async function unassignCard(orgId, userId) {
   check(error);
 }
 
+// orgId, cardUid, fromUserId, toUserId → moves a card from one person to another.
+// (Uses Edgar's assign_card / unassign_card. If giving it to the new person fails, the card goes back.)
+// If the new person already had a card, that old card is freed by assign_card.
+async function reassignCard(orgId, cardUid, fromUserId, toUserId) {
+  if (!toUserId) throw new Error('Choose who gets the card.');
+  if (toUserId === fromUserId) throw new Error('That person already has this card.');
+  await unassignCard(orgId, fromUserId);
+  try {
+    await assignCard(orgId, toUserId, cardUid);
+  } catch (error) {
+    try { await assignCard(orgId, fromUserId, cardUid); } catch (e) { /* leave it unassigned */ }
+    throw error;
+  }
+}
+
+// How far back the "Unclaimed cards" list looks in the reader log
+const UNCLAIMED_DAYS = 30;
+
+// orgId, assignedUids → cards tapped on this organization's readers in the last 30 days that the reader
+// turned away as "Not authorized" and that aren't assigned to anyone here. Newest first.
+// This is how new cards are added: tap the card on any reader, then assign it from the list.
+// Each: { uid, lastSeen: { date, time }, readerId, taps }
+async function listUnclaimedCards(orgId, assignedUids = []) {
+  const since = new Date(Date.now() - UNCLAIMED_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await sb.from('scan_events')
+    .select('card_uid, reader_id, scanned_at')
+    .eq('org_id', orgId).eq('reason', 'Not authorized').gte('scanned_at', since)
+    .order('scanned_at', { ascending: false }).limit(1000);
+  check(error);
+  const assigned = new Set(assignedUids);
+  const cards = new Map();
+  for (const s of data) {
+    const uid = (s.card_uid || '').toUpperCase();
+    if (!/^[0-9A-F]{8}([0-9A-F]{6})?$/.test(uid) || assigned.has(uid)) continue;   // only real card IDs
+    if (!cards.has(uid)) cards.set(uid, { uid, lastSeen: fromTimestamp(s.scanned_at), readerId: s.reader_id, taps: 0 });
+    cards.get(uid).taps++;
+  }
+  return [...cards.values()];
+}
+
+// userId → the signed-in person's own RFID card ID, or '' if none is linked
+async function getMyCard(userId) {
+  const { data, error } = await sb.from('rfid_cards').select('uid').eq('user_id', userId).maybeSingle();
+  check(error);
+  return data ? data.uid : '';
+}
+
 // ================= Resources =================
 
 // Database row → what the pages use
@@ -304,12 +352,33 @@ async function listResources(orgId) {
   return data.map(toWebResource);
 }
 
+// 90 → "01:30:00", 2880 → "2 days" (a database interval for max_hold)
+function minutesToInterval(minutes) {
+  if (minutes % 1440 === 0) return (minutes / 1440) + ' days';
+  return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0') + ':00';
+}
+
+// "a1:b2 c3d4" → "A1B2C3D4". Card and equipment tag IDs are 8 or 14 hex characters.
+function cleanTagId(text) {
+  return String(text || '').toUpperCase().replace(/[^0-9A-F]/g, '');
+}
+
 // orgId, resource (with id = edit, without id = add) → the saved resource. Throws on bad input.
-// Only the fields the website manages are changed; RFID fields (building, tag_uid, max_hold) are left alone.
+// The website manages name, type, hours, status, max booking length (max_hold) and the equipment tag (tag_uid).
+// building is left alone. A resource's tag is only saved for equipment (readers use it at equipment stations).
 async function saveResource(orgId, resource) {
   if (!resource.name.trim()) throw new Error('Enter a name.');
   if (!(resource.open_time < resource.close_time)) throw new Error('"Available until" must be after "Available from".');
   const fields = { org_id: orgId, name: resource.name.trim(), type: resource.type, open_time: resource.open_time, close_time: resource.close_time };
+  if (resource.max_hold_minutes) {
+    if (!(resource.max_hold_minutes >= 30)) throw new Error('The max booking length must be at least 30 minutes.');
+    fields.max_hold = minutesToInterval(resource.max_hold_minutes);
+  }
+  if (resource.type === 'equipment' && resource.tag_uid !== undefined) {
+    const tag = cleanTagId(resource.tag_uid);
+    if (tag && !/^[0-9A-F]{8}([0-9A-F]{6})?$/.test(tag)) throw new Error('Equipment tag ID must be 8 or 14 hex characters, like A1B2C3D4.');
+    fields.tag_uid = tag || null;
+  }
 
   let query;
   if (resource.id) {
@@ -324,6 +393,7 @@ async function saveResource(orgId, resource) {
     query = sb.from('resources').insert(fields);
   }
   const { data, error } = await query.select().single();
+  if (error && error.code === '23505') throw new Error('That equipment tag ID is already used by another resource.');
   check(error);
   return toWebResource(data);
 }
@@ -336,19 +406,21 @@ async function removeResource(resourceId) {
 
 // ================= Reservations =================
 
-// { orgId, userId?, resourceId?, date? } → reservations that aren't cancelled, sorted by time.
+// { orgId, userId?, resourceId?, date?, from?, to? } → reservations that aren't cancelled, sorted by time.
+// date = one day; from + to = a range of days, both included (used by the month calendar). All "YYYY-MM-DD".
 // Each: { id, org_id, resource_id, user_id, date, start_time, end_time, status, resourceName, userName }
-async function listReservations({ orgId, userId, resourceId, date }) {
+async function listReservations({ orgId, userId, resourceId, date, from, to }) {
   let query = sb.from('reservations')
     .select('id, org_id, resource_id, user_id, starts_at, ends_at, status, resources(name), profiles(full_name, email)')
     .eq('org_id', orgId).neq('status', 'cancelled');
   if (userId) query = query.eq('user_id', userId);
   if (resourceId) query = query.eq('resource_id', resourceId);
-  if (date) {
-    const dayStart = new Date(`${date}T00:00:00`);
-    const dayEnd = new Date(dayStart); dayEnd.setDate(dayEnd.getDate() + 1);
-    // anything that overlaps that day (a 2-day equipment booking shows on both days)
-    query = query.lt('starts_at', dayEnd.toISOString()).gt('ends_at', dayStart.toISOString());
+  if (date) { from = date; to = date; }
+  if (from && to) {
+    const rangeStart = new Date(`${from}T00:00:00`);
+    const rangeEnd = new Date(`${to}T00:00:00`); rangeEnd.setDate(rangeEnd.getDate() + 1);
+    // anything that overlaps those days (a 2-day equipment booking shows on both days)
+    query = query.lt('starts_at', rangeEnd.toISOString()).gt('ends_at', rangeStart.toISOString());
   }
   const { data, error } = await query.order('starts_at');
   check(error);

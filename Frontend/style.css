@@ -173,8 +173,50 @@ td.slot.available:hover { background: #4ade80; }
 .slot.reserved { background: #93c5fd; }
 .slot.in-use { background: #fcd34d; }
 .slot.unavailable { background: #fca5a5; }
-.slot.closed, .slot.past { background: #e5e7eb; }
+.slot.closed, .slot.past, .slot.later { background: #e5e7eb; }
 td.slot.now { outline: 2px solid #222; }
 .legend { font-size: .85rem; color: #444; }
 .legend .slot { display: inline-block; width: 14px; min-width: 14px; height: 14px; vertical-align: middle; margin: 0 4px 0 12px; }
 [hidden] { display: none !important; }
+
+/* Month calendar (Reserve page) */
+.cal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.cal-head h3 { margin: 0; min-width: 150px; text-align: center; font-size: 1.05rem; }
+table.calendar { table-layout: fixed; border-collapse: separate; border-spacing: 4px; }
+table.calendar th { text-align: center; border: 0; padding: 2px; }
+table.calendar td { padding: 0; border: 0; }
+.day { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; min-height: 54px;
+  padding: 4px 2px; border: 2px solid transparent; border-radius: 6px; font: inherit; color: #222; box-sizing: border-box; }
+button.day { cursor: pointer; }
+.day b { font-size: 1rem; }
+.day small { font-size: .7rem; min-height: 1em; }
+.day.green { background: #bbf7d0; }
+.day.yellow { background: #fef08a; }
+.day.orange { background: #fdba74; }
+.day.red { background: #fca5a5; }
+.day.grey { background: #f1f2f4; color: #9ca3af; }
+.day.today { border-color: #9ca3af; }
+.day.selected { border-color: #111; box-shadow: 0 0 0 1px #111; }
+button.day:hover { filter: brightness(.95); }
+.day-key, .block-key { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: middle; margin: 0 4px 0 12px; }
+.day-key.green { background: #bbf7d0; } .day-key.yellow { background: #fef08a; } .day-key.orange { background: #fdba74; }
+.day-key.red { background: #fca5a5; } .day-key.grey { background: #f1f2f4; border: 1px solid #ddd; }
+
+/* Day blocks (30-minute slots to pick) */
+.blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; }
+.block { padding: 8px 2px; font-size: .8rem; color: #222; border: 0; border-radius: 4px; }
+.block.available { background: #bbf7d0; }
+.block.available:hover { background: #4ade80; }
+.block.selected { background: var(--color); color: #fff; }
+.block.mine { background: #c4b5fd; }
+.block.reserved { background: #93c5fd; }
+.block.in-use { background: #fcd34d; }
+.block.past, .block.closed, .block.later, .block.unavailable { background: #f1f2f4; color: #9ca3af; }
+.block:disabled { cursor: default; }
+.block-key.available { background: #bbf7d0; } .block-key.selected { background: var(--color); } .block-key.mine { background: #c4b5fd; }
+.block-key.reserved { background: #93c5fd; } .block-key.in-use { background: #fcd34d; } .block-key.past { background: #f1f2f4; border: 1px solid #ddd; }
+.summary { margin: 12px 0 6px; font-weight: 600; }
+
+/* RFID cards panel */
+.inline-select { display: inline-block; width: auto; min-width: 140px; margin: 0 4px 0 0; padding: 4px; }
+.card-id { font-family: ui-monospace, Menlo, Consolas, monospace; }

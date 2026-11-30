@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Resources</title>
+    <title>Resources · Radio RNC</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -16,15 +16,33 @@
         <div class="row">
             <label>Name <input id="resName" placeholder="e.g. Study Room C"></label>
             <label>Type
-            <select id="resType">
+            <select id="resType" onchange="showTagField()">
                 <option value="room">Room</option>
                 <option value="equipment">Equipment</option>
             </select>
             </label>
+            <label id="tagLabel" hidden>Equipment tag ID <input id="resTag" placeholder="e.g. A1B2C3D4"></label>
         </div>
         <div class="row">
-            <label>Available from <input id="resOpen" type="time" value="08:00"></label>
-            <label>Available until <input id="resClose" type="time" value="18:00"></label>
+            <label>Available from <input id="resOpen" type="time" step="1800" value="08:00"></label>
+            <label>Available until <input id="resClose" type="time" step="1800" value="18:00"></label>
+            <label>Max booking length
+            <select id="resMax">
+                <option value="30">30 minutes</option>
+                <option value="60" selected>1 hour</option>
+                <option value="90">1.5 hours</option>
+                <option value="120">2 hours</option>
+                <option value="180">3 hours</option>
+                <option value="240">4 hours</option>
+                <option value="360">6 hours</option>
+                <option value="480">8 hours</option>
+                <option value="720">12 hours</option>
+                <option value="1440">1 day</option>
+                <option value="2880">2 days</option>
+                <option value="4320">3 days</option>
+                <option value="10080">7 days</option>
+            </select>
+            </label>
             <label>Status
             <select id="resStatus">
                 <option value="available">Available</option>
@@ -32,6 +50,7 @@
             </select>
             </label>
         </div>
+        <p class="muted" id="tagHelp" hidden>The equipment tag is the ID of the RFID sticker on the item. Readers at equipment stations use it to know which item is being checked out.</p>
         <button id="saveBtn" onclick="handleSaveResource()">Add resource</button>
         <button id="cancelEditBtn" class="secondary" onclick="clearForm()" hidden>Cancel edit</button>
         <p id="resMsg" class="msg"></p>
@@ -41,10 +60,33 @@
         <h2>Rooms and equipment</h2>
         <div class="table-wrap">
             <table>
-            <thead><tr><th>Name</th><th>Type</th><th>Hours</th><th>Status now</th><th>Current holder</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>Type</th><th>Hours</th><th>Max booking</th><th>Tag</th><th>Status now</th><th>Current holder</th><th></th></tr></thead>
             <tbody id="resources"></tbody>
             </table>
         </div>
+        </div>
+
+        <div class="card">
+        <h2>RFID cards</h2>
+        <h3>Assigned cards</h3>
+        <div class="table-wrap">
+            <table>
+            <thead><tr><th>Card ID</th><th>Holder</th><th>Since</th><th>Give to someone else</th><th></th></tr></thead>
+            <tbody id="cards"></tbody>
+            </table>
+        </div>
+
+        <h3 style="margin-top:18px">Unclaimed cards</h3>
+        <p class="muted">Cards tapped on your readers in the last 30 days that aren't linked to anyone.
+            <strong>To add a new card, tap it on any of your readers</strong>, then click Refresh and assign it here.</p>
+        <div class="table-wrap">
+            <table>
+            <thead><tr><th>Card ID</th><th>Last tapped</th><th>Reader</th><th>Taps</th><th>Assign to</th></tr></thead>
+            <tbody id="unclaimed"></tbody>
+            </table>
+        </div>
+        <p><button class="secondary small" onclick="showCards()">Refresh</button></p>
+        <p id="cardMsg" class="msg"></p>
         </div>
 
         <div class="card">
@@ -71,13 +113,122 @@
         let session;
         let resources = [];
         let editingId = null;   // id of the resource being edited, or null when adding
+        let cardPeople = [];    // people who have signed in (shown in the cards panel)
 
         async function start() {
         session = await requireLogin('admin');
         showHeader(session, 'adminResources.html');
         document.getElementById('viewDate').value = today();
         await showAll();
+        await showCards();
         liveUpdates(session.org.id, showAll);   // redraw when anything changes (FR14)
+        // (the cards panel isn't redrawn automatically, so a half-picked dropdown isn't reset; use Refresh)
+        }
+
+        // Show the equipment tag field only for equipment
+        function showTagField() {
+        const equipment = document.getElementById('resType').value === 'equipment';
+        document.getElementById('tagLabel').hidden = !equipment;
+        document.getElementById('tagHelp').hidden = !equipment;
+        }
+
+        // Select a max booking length, adding the value as an option if it isn't one of the usual ones
+        function setMaxField(minutes) {
+        const select = document.getElementById('resMax');
+        if (![...select.options].some(o => Number(o.value) === minutes)) {
+            select.add(new Option(lengthText(minutes), String(minutes)));
+        }
+        select.value = String(minutes);
+        }
+
+        // ================= RFID cards =================
+
+        // Draw the assigned and unclaimed cards
+        async function showCards() {
+        try {
+            const people = cardPeople = (await listUsers(session.org.id)).filter(p => !p.pending);
+            const withCards = people.filter(p => p.card_uid);
+            const options = current => '<option value="">Choose a person…</option>' + people
+                .filter(p => p.id !== current)
+                .map(p => `<option value="${p.id}">${esc(p.name)}${p.card_uid ? ' (has ' + esc(p.card_uid) + ')' : ''}</option>`).join('');
+
+            document.getElementById('cards').innerHTML = withCards.length
+            ? withCards.map(p => `
+                <tr>
+                <td class="card-id">${esc(p.card_uid)}</td>
+                <td>${esc(p.name)}<br><span class="muted">${esc(p.email)}</span></td>
+                <td>${p.card_assigned_at ? formatDate(p.card_assigned_at.date) : '—'}</td>
+                <td>
+                    <select class="inline-select" id="move-${esc(p.card_uid)}">${options(p.id)}</select>
+                    <button class="small" onclick="handleReassign('${esc(p.card_uid)}', '${p.id}')">Reassign</button>
+                </td>
+                <td><button class="danger small" onclick="handleUnassign('${p.id}')">Unassign / lost</button></td>
+                </tr>`).join('')
+            : '<tr><td colspan="5" class="muted">No cards are linked to anyone yet.</td></tr>';
+
+            const unclaimed = await listUnclaimedCards(session.org.id, withCards.map(p => p.card_uid));
+            document.getElementById('unclaimed').innerHTML = unclaimed.length
+            ? unclaimed.map(c => `
+                <tr>
+                <td class="card-id">${esc(c.uid)}</td>
+                <td>${formatDate(c.lastSeen.date)} ${formatTime(c.lastSeen.time)}</td>
+                <td>${esc(c.readerId)}</td>
+                <td>${c.taps}</td>
+                <td>
+                    <select class="inline-select" id="claim-${esc(c.uid)}">${options(null)}</select>
+                    <button class="small" onclick="handleClaim('${esc(c.uid)}')">Assign</button>
+                </td>
+                </tr>`).join('')
+            : '<tr><td colspan="5" class="muted">No unclaimed cards. Tap a new card on one of your readers to see it here.</td></tr>';
+        } catch (error) {
+            showMessage('cardMsg', error.message, true);
+        }
+        }
+
+        // Give an assigned card to someone else
+        async function handleReassign(cardUid, fromUserId) {
+        const select = document.getElementById('move-' + cardUid);
+        const toUserId = select.value;
+        if (!toUserId) { showMessage('cardMsg', 'Choose who should get card ' + cardUid + '.', true); return; }
+        const toName = select.options[select.selectedIndex].text;
+        const note = toName.includes('(has ') ? '\n\nTheir current card will be unlinked.' : '';
+        if (!confirm(`Give card ${cardUid} to ${toName.replace(/ \(has .*\)$/, '')}?${note}`)) return;
+        try {
+            await reassignCard(session.org.id, cardUid, fromUserId, toUserId);
+            showMessage('cardMsg', `Card ${cardUid} now belongs to ${toName.replace(/ \(has .*\)$/, '')}.`, false);
+        } catch (error) {
+            showMessage('cardMsg', error.message, true);
+        }
+        await showCards();
+        }
+
+        // Unlink a card (also for lost cards: readers stop accepting it straight away)
+        async function handleUnassign(userId) {
+        const person = cardPeople.find(p => p.id === userId);
+        const cardUid = person.card_uid, name = person.name;
+        if (!confirm(`Unlink card ${cardUid} from ${name}?\n\nReaders will stop accepting it right away. ` +
+            `If the card turns up again, tap it on a reader and assign it from "Unclaimed cards".`)) return;
+        try {
+            await unassignCard(session.org.id, userId);
+            showMessage('cardMsg', `Card ${cardUid} is no longer linked to ${name}.`, false);
+        } catch (error) {
+            showMessage('cardMsg', error.message, true);
+        }
+        await showCards();
+        }
+
+        // Link an unclaimed card to a person
+        async function handleClaim(cardUid) {
+        const select = document.getElementById('claim-' + cardUid);
+        if (!select.value) { showMessage('cardMsg', 'Choose who should get card ' + cardUid + '.', true); return; }
+        const name = select.options[select.selectedIndex].text.replace(/ \(has .*\)$/, '');
+        try {
+            await assignCard(session.org.id, select.value, cardUid);
+            showMessage('cardMsg', `Card ${cardUid} is now linked to ${name}.`, false);
+        } catch (error) {
+            showMessage('cardMsg', error.message, true);
+        }
+        await showCards();
         }
 
         // Draw both tables
@@ -93,6 +244,8 @@
                     <td>${esc(r.name)}</td>
                     <td>${r.type === 'room' ? 'Room' : 'Equipment'}</td>
                     <td>${formatTime(r.open_time)} – ${formatTime(r.close_time)}</td>
+                    <td>${lengthText(r.max_hold_minutes)}</td>
+                    <td class="card-id">${r.type === 'equipment' ? esc(r.tag_uid || '—') : ''}</td>
                     <td class="${status.cssClass}">${status.text}</td>
                     <td>${esc(status.holder) || '—'}</td>
                     <td>
@@ -101,7 +254,7 @@
                     </td>
                 </tr>`;
             }).join('')
-            : '<tr><td colspan="6" class="muted">No resources yet. Add one above.</td></tr>';
+            : '<tr><td colspan="8" class="muted">No resources yet. Add one above.</td></tr>';
 
         const date = document.getElementById('viewDate').value || today();
         drawSchedule('schedule', resources, await listReservations({ orgId: session.org.id, date }), date);
@@ -128,7 +281,9 @@
             type: document.getElementById('resType').value,
             open_time: document.getElementById('resOpen').value,
             close_time: document.getElementById('resClose').value,
-            status: document.getElementById('resStatus').value
+            status: document.getElementById('resStatus').value,
+            max_hold_minutes: Number(document.getElementById('resMax').value),
+            tag_uid: document.getElementById('resTag').value
             });
             const wasEditing = editingId;
             clearForm();
@@ -148,6 +303,9 @@
         document.getElementById('resOpen').value = r.open_time;
         document.getElementById('resClose').value = r.close_time;
         document.getElementById('resStatus').value = r.status;
+        setMaxField(r.max_hold_minutes);
+        document.getElementById('resTag').value = r.tag_uid || '';
+        showTagField();
         document.getElementById('formTitle').textContent = 'Edit ' + r.name;
         document.getElementById('saveBtn').textContent = 'Save changes';
         document.getElementById('cancelEditBtn').hidden = false;
@@ -163,6 +321,9 @@
         document.getElementById('resOpen').value = '08:00';
         document.getElementById('resClose').value = '18:00';
         document.getElementById('resStatus').value = 'available';
+        setMaxField(60);
+        document.getElementById('resTag').value = '';
+        showTagField();
         document.getElementById('formTitle').textContent = 'Add a resource';
         document.getElementById('saveBtn').textContent = 'Add resource';
         document.getElementById('cancelEditBtn').hidden = true;

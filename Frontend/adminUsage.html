@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Usage logs</title>
+    <title>Usage logs · Radio RNC</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -19,6 +19,7 @@
             <label>To <input id="fTo" type="date" onchange="search(0)"></label>
         </div>
         <p class="muted">Every RFID check-in and check-out, newest first. This page updates by itself.</p>
+        <button class="secondary small" id="csvBtn" onclick="handleDownload()">Download CSV</button>
         </div>
 
         <div class="card">
@@ -92,6 +93,44 @@
         } catch (error) {
             showMessage('msg', error.message, true);
         }
+        }
+
+        // Download every session that matches the filters (all pages, not just this one) as a spreadsheet file
+        async function handleDownload() {
+        const btn = document.getElementById('csvBtn');
+        btn.disabled = true;
+        btn.textContent = 'Preparing…';
+        try {
+            const filters = {
+            orgId: session.org.id,
+            resourceId: document.getElementById('fResource').value,
+            userId: document.getElementById('fUser').value,
+            from: document.getElementById('fFrom').value,
+            to: document.getElementById('fTo').value
+            };
+            const all = [];
+            for (let p = 0; ; p++) {
+            const { rows, total } = await listUsageLogs({ ...filters, page: p });
+            all.push(...rows);
+            if (!rows.length || all.length >= total) break;
+            }
+            const minutes = u => u.checkOut
+            ? Math.round((new Date(u.checkOut.date + 'T' + u.checkOut.time) - new Date(u.checkIn.date + 'T' + u.checkIn.time)) / 60000) : '';
+            downloadCsv(`usage-${today()}.csv`, [
+            ['Person', 'Email', 'Resource', 'Checked in', 'Checked out', 'Length (minutes)', 'Reservation', 'No check-out'],
+            ...all.map(u => [
+                u.userName, u.userEmail, u.resourceName,
+                `${u.checkIn.date} ${u.checkIn.time}`,
+                u.checkOut ? `${u.checkOut.date} ${u.checkOut.time}` : 'Still checked in',
+                minutes(u), u.reserved ? 'Yes' : 'Walk-in', u.noCheckout ? 'Yes' : ''
+            ])
+            ]);
+            showMessage('msg', `Downloaded ${all.length} session${all.length === 1 ? '' : 's'}.`, false);
+        } catch (error) {
+            showMessage('msg', error.message, true);
+        }
+        btn.disabled = false;
+        btn.textContent = 'Download CSV';
         }
 
         start();
