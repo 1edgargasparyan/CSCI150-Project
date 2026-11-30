@@ -16,7 +16,7 @@
         <h2>My upcoming reservations</h2>
         <div class="table-wrap">
             <table>
-            <thead><tr><th>Date</th><th>Time</th><th>Resource</th><th></th></tr></thead>
+            <thead><tr><th>Date</th><th>Time</th><th>Resource</th><th>Status</th><th></th></tr></thead>
             <tbody id="reservations"></tbody>
             </table>
         </div>
@@ -34,6 +34,7 @@
         showHeader(session, 'userDashboard.html');
         document.getElementById('welcome').textContent = 'Welcome, ' + session.user.name;
         await showReservations();
+        liveUpdates(session.org.id, showReservations);   // e.g. shows "Checked in" right after an RFID tap
         }
 
         // Draw this member's upcoming reservations
@@ -46,9 +47,10 @@
                 <td>${formatDate(r.date)}</td>
                 <td>${formatTime(r.start_time)} – ${formatTime(r.end_time)}${isNow(r) ? ' <strong>(now)</strong>' : ''}</td>
                 <td>${esc(r.resourceName)}</td>
-                <td><button class="danger small" onclick="handleCancel('${r.id}')">Cancel</button></td>
+                <td>${r.status === 'checked_in' ? 'Checked in' : r.status === 'completed' ? 'Completed' : r.status === 'no_show' ? 'No-show' : 'Reserved'}</td>
+                <td>${r.status === 'reserved' && r.starts_at > new Date() ? `<button class="danger small" onclick="handleCancel('${r.id}')">Cancel</button>` : ''}</td>
                 </tr>`).join('')
-            : '<tr><td colspan="4" class="muted">You have no upcoming reservations.</td></tr>';
+            : '<tr><td colspan="5" class="muted">You have no upcoming reservations.</td></tr>';
         }
 
         async function handleCancel(reservationId) {

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
+    <title>Resources</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -48,6 +48,12 @@
         </div>
 
         <div class="card">
+        <h2>Schedule</h2>
+        <label style="max-width:200px">Date <input id="viewDate" type="date" onchange="showAll()"></label>
+        <div class="table-wrap" id="schedule"></div>
+        </div>
+
+        <div class="card">
         <h2>Upcoming reservations</h2>
         <div class="table-wrap">
             <table>
@@ -69,7 +75,9 @@
         async function start() {
         session = await requireLogin('admin');
         showHeader(session, 'adminResources.html');
+        document.getElementById('viewDate').value = today();
         await showAll();
+        liveUpdates(session.org.id, showAll);   // redraw when anything changes (FR14)
         }
 
         // Draw both tables
@@ -94,6 +102,9 @@
                 </tr>`;
             }).join('')
             : '<tr><td colspan="6" class="muted">No resources yet. Add one above.</td></tr>';
+
+        const date = document.getElementById('viewDate').value || today();
+        drawSchedule('schedule', resources, await listReservations({ orgId: session.org.id, date }), date);
 
         const upcoming = reservations.filter(isUpcoming);
         document.getElementById('reservations').innerHTML = upcoming.length

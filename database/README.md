@@ -15,9 +15,10 @@ Owner: Nick Mendoza
 | `03_handle_scan.sql` | `handle_scan()`, the function the ESP32 calls on every card tap | Once, after 02 |
 | `04_checks.sql` | Health checks, scan tests, and key rotation | Anytime |
 | `05_frontend_support.sql` | What the website needs: org branding, resource hours, public org list, invites, `create_organization` / `add_member` / `remove_member` | Once, after 03 |
+| `06_live_and_admin.sql` | Realtime on reservations + usage logs (pages update by themselves), admin RFID card assign/unassign, every-minute job for no-shows (FR28) and 120-day log cleanup (FR3) | Once, after 05 |
 | `00_reset.sql` | **Deletes all app tables and data.** Use only to rebuild from scratch | Only on purpose |
 
-To rebuild from scratch: Supabase Dashboard → SQL Editor → run 00, 01, 02, 03, 05 in order, then set a reader key (bottom of `04_checks.sql`).
+To rebuild from scratch: Supabase Dashboard → SQL Editor → run 00, 01, 02, 03, 05, 06 in order, then set a reader key (bottom of `04_checks.sql`).
 
 ## Website ↔ database
 The pages in `Frontend/` never query tables directly. They only call functions in `Frontend/data-supabase.js`, which translates between the page shapes (`date` + `start_time`/`end_time`, role `user`/`admin`, status `available`/`unavailable`) and this schema (`starts_at`/`ends_at`, role `member`/`admin`, live status from the RFID readers). **If you need a schema change, change the adapter, not the tables**, so `handle_scan` and the ESP32 keep working.
@@ -80,7 +81,5 @@ Body:    {"card_uid":"04A3B21C","reader_id":"ESP32_01","device_key":"<secret>"}
 Run the ADMIN query at the bottom of `04_checks.sql`. It makes a new key, shows it once, and the old one stops working. Then update `DEVICE_KEY` in the ESP32's `secrets.h`.
 
 ## Still to build
-- Admin function to assign/unassign cards (FR20)
-- Scheduled job to cancel no-shows after 15 minutes (FR28)
-- Scheduled job to delete logs older than 120 days (FR3)
+- Usage analytics page (FR19, nice to have)
 - Lock down helper functions flagged by the Supabase security advisor (low risk)

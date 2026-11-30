@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Usage logs</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header></header>
+    <main>
+        <h1>Usage logs</h1>
+
+        <div class="card">
+        <div class="row">
+            <label>Resource <select id="fResource" onchange="search(0)"></select></label>
+            <label>Person <select id="fUser" onchange="search(0)"></select></label>
+            <label>From <input id="fFrom" type="date" onchange="search(0)"></label>
+            <label>To <input id="fTo" type="date" onchange="search(0)"></label>
+        </div>
+        <p class="muted">Every RFID check-in and check-out, newest first. This page updates by itself.</p>
+        </div>
+
+        <div class="card">
+        <div class="table-wrap">
+            <table>
+            <thead><tr><th>Person</th><th>Resource</th><th>Checked in</th><th>Checked out</th><th>Length</th><th>Reservation</th></tr></thead>
+            <tbody id="logs"></tbody>
+            </table>
+        </div>
+        <p>
+            <button class="secondary small" id="prevBtn" onclick="search(page - 1)">← Newer</button>
+            <span id="pageText" class="muted"></span>
+            <button class="secondary small" id="nextBtn" onclick="search(page + 1)">Older →</button>
+        </p>
+        <p id="msg" class="msg"></p>
+        </div>
+    </main>
+
+    <script src="ui.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+    <script src="data-supabase.js"></script>
+    <script>
+        let session;
+        let page = 0;   // 0 = newest 50 rows
+
+        async function start() {
+        session = await requireLogin('admin');
+        showHeader(session, 'adminUsage.html');
+
+        // Fill the filter dropdowns
+        const [resources, people] = await Promise.all([listResources(session.org.id), listUsers(session.org.id)]);
+        document.getElementById('fResource').innerHTML = '<option value="">All resources</option>' +
+            resources.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
+        document.getElementById('fUser').innerHTML = '<option value="">Everyone</option>' +
+            people.filter(p => !p.pending).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+
+        await search(0);
+        liveUpdates(session.org.id, () => search(page));   // new check-ins show up by themselves
+        }
+
+        // Load one page of logs with the current filters
+        async function search(newPage) {
+        try {
+            const { rows, total } = await listUsageLogs({
+            orgId: session.org.id,
+            resourceId: document.getElementById('fResource').value,
+            userId: document.getElementById('fUser').value,
+            from: document.getElementById('fFrom').value,
+            to: document.getElementById('fTo').value,
+            page: Math.max(0, newPage)
+            });
+            page = Math.max(0, newPage);
+            const pages = Math.max(1, Math.ceil(total / USAGE_PAGE_SIZE));
+            document.getElementById('pageText').textContent = `Page ${page + 1} of ${pages} (${total} sessions)`;
+            document.getElementById('prevBtn').disabled = page === 0;
+            document.getElementById('nextBtn').disabled = page + 1 >= pages;
+
+            document.getElementById('logs').innerHTML = rows.length
+            ? rows.map(u => `
+                <tr>
+                    <td>${esc(u.userName)}<br><span class="muted">${esc(u.userEmail)}</span></td>
+                    <td>${esc(u.resourceName)}</td>
+                    <td>${formatDate(u.checkIn.date)} ${formatTime(u.checkIn.time)}</td>
+                    <td>${u.checkOut ? `${u.checkOut.date === u.checkIn.date ? '' : formatDate(u.checkOut.date) + ' '}${formatTime(u.checkOut.time)}`
+                        : '<strong class="in-use">Still checked in</strong>'}${u.noCheckout ? ' <span class="unavailable">(no check-out)</span>' : ''}</td>
+                    <td>${u.checkOut ? describeMinutes(Math.round((new Date(u.checkOut.date + 'T' + u.checkOut.time) - new Date(u.checkIn.date + 'T' + u.checkIn.time)) / 60000)) : ''}</td>
+                    <td>${u.reserved ? 'Yes' : 'Walk-in'}</td>
+                </tr>`).join('')
+            : '<tr><td colspan="6" class="muted">No usage found.</td></tr>';
+            showMessage('msg', '', false);
+        } catch (error) {
+            showMessage('msg', error.message, true);
+        }
+        }
+
+        start();
+    </script>
+</body>
+</html>

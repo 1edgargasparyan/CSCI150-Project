@@ -13,6 +13,23 @@
         <h1>Make a reservation</h1>
 
         <div class="card">
+        <h2>Availability</h2>
+        <div class="row">
+            <label>Date <input id="viewDate" type="date" onchange="showSchedule()"></label>
+            <label>Type
+            <select id="viewType" onchange="showSchedule()">
+                <option value="">All</option>
+                <option value="room">Rooms</option>
+                <option value="equipment">Equipment</option>
+            </select>
+            </label>
+            <label id="buildingLabel" hidden>Building <select id="viewBuilding" onchange="showSchedule()"></select></label>
+        </div>
+        <div class="table-wrap" id="schedule"></div>
+        <p class="muted">Click a green slot to start a booking. This page updates by itself.</p>
+        </div>
+
+        <div class="card">
         <h2>Rooms and equipment</h2>
         <div class="table-wrap">
             <table>
@@ -50,10 +67,51 @@
         async function start() {
         session = await requireLogin('user');
         showHeader(session, 'userReserve.html');
-        document.getElementById('date').value = today();
-        document.getElementById('date').min = today();
+        for (const id of ['date', 'viewDate']) {
+            document.getElementById(id).value = today();
+            document.getElementById(id).min = today();
+        }
+        await refresh();
+        liveUpdates(session.org.id, refresh);   // redraw when anything changes (FR14)
+        }
+
+        // Redraw everything on the page
+        async function refresh() {
         await showResources();
+        await showSchedule();
         await showBookedTimes();
+        }
+
+        // Draw the color-coded schedule for the chosen date, type and building (FR9)
+        async function showSchedule() {
+        // Building filter only appears if resources have buildings
+        const buildings = [...new Set(resources.map(r => r.building).filter(Boolean))].sort();
+        const buildingSelect = document.getElementById('viewBuilding');
+        const chosenBuilding = buildingSelect.value;
+        document.getElementById('buildingLabel').hidden = !buildings.length;
+        buildingSelect.innerHTML = '<option value="">All</option>' + buildings.map(b => `<option>${esc(b)}</option>`).join('');
+        buildingSelect.value = chosenBuilding;
+
+        const date = document.getElementById('viewDate').value || today();
+        const type = document.getElementById('viewType').value;
+        const shown = resources.filter(r => (!type || r.type === type) && (!buildingSelect.value || r.building === buildingSelect.value));
+        const reservations = await listReservations({ orgId: session.org.id, date });
+        drawSchedule('schedule', shown, reservations, date, 'pickSlot');
+        }
+
+        // A green slot was clicked → fill in the booking form (1 hour, or less if the resource's limit or hours are shorter)
+        async function pickSlot(resourceId, time) {
+        const r = resources.find(x => x.id === resourceId);
+        const [h, m] = time.split(':').map(Number);
+        let endMin = Math.min(h * 60 + m + Math.min(60, r.max_hold_minutes), Number(r.close_time.slice(0, 2)) * 60 + Number(r.close_time.slice(3, 5)));
+        const end = String(Math.floor(endMin / 60)).padStart(2, '0') + ':' + String(endMin % 60).padStart(2, '0');
+        document.getElementById('resource').value = resourceId;
+        document.getElementById('date').value = document.getElementById('viewDate').value;
+        document.getElementById('start').value = time;
+        document.getElementById('end').value = end;
+        showMessage('msg', 'Check the times, then click Reserve.', false);
+        await showBookedTimes();
+        document.getElementById('bookingCard').scrollIntoView({ behavior: 'smooth' });
         }
 
         // Draw the resources table and fill the Resource dropdown
@@ -113,8 +171,7 @@
         } catch (error) {
             showMessage('msg', error.message, true);
         }
-        await showResources();
-        await showBookedTimes();
+        await refresh();
         }
 
         start();

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
+    <title>Admin dashboard</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -31,10 +31,13 @@
         <h2>People</h2>
         <div class="table-wrap">
             <table>
-            <thead><tr><th>Name</th><th>Google email</th><th>Role</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>Google email</th><th>Role</th><th>RFID card ID</th><th></th></tr></thead>
             <tbody id="members"></tbody>
             </table>
         </div>
+        <p class="muted">To link a student ID card, type the card ID the reader shows (like 04A3B21C) and click Save.
+            People who haven't signed in yet need to sign in once first.</p>
+        <p id="cardMsg" class="msg"></p>
         </div>
 
         <div class="card">
@@ -77,6 +80,10 @@
                 <td>${esc(m.name)}${m.id === session.user.id ? ' (you)' : ''}</td>
                 <td>${esc(m.email)}</td>
                 <td>${m.role === 'admin' ? 'Admin' : 'Member'}</td>
+                <td>${m.pending ? '—' : `
+                    <input id="card-${m.id}" value="${esc(m.card_uid)}" placeholder="No card" style="width:110px;display:inline-block;margin:0">
+                    <button class="small" onclick="handleSaveCard('${m.id}')">Save</button>
+                    ${m.card_uid ? `<button class="secondary small" onclick="handleRemoveCard('${m.id}')">Unassign</button>` : ''}`}</td>
                 <td>${m.id === session.user.id ? '' : `<button class="danger small" onclick="handleRemoveMember('${m.id}')">Remove</button>`}</td>
                 </tr>`).join('');
         }
@@ -105,6 +112,27 @@
         } catch (error) {
             showMessage('memberMsg', error.message, true);
         }
+        }
+
+        // Link the typed RFID card ID to this person (FR20)
+        async function handleSaveCard(userId) {
+        try {
+            await assignCard(session.org.id, userId, document.getElementById('card-' + userId).value);
+            showMessage('cardMsg', 'Card saved.', false);
+        } catch (error) {
+            showMessage('cardMsg', error.message, true);
+        }
+        await showMembers();
+        }
+
+        async function handleRemoveCard(userId) {
+        try {
+            await unassignCard(session.org.id, userId);
+            showMessage('cardMsg', 'Card unassigned. It can now be given to someone else.', false);
+        } catch (error) {
+            showMessage('cardMsg', error.message, true);
+        }
+        await showMembers();
         }
 
         // Read the chosen image file into text so it can be saved with the branding

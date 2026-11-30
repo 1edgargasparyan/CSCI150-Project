@@ -44,13 +44,64 @@ function isNow(r) {
 
 
 // What a resource is doing right now → { text, cssClass, holder }
+// The four states from the requirements: Available, Reserved, In use, Under maintenance (FR3, FR9)
 function resourceStatus(resource, reservations) {
-    if (resource.status === 'unavailable') return { text: 'Unavailable', cssClass: 'unavailable', holder: '' };
-    const current = reservations.find(r => r.resource_id === resource.id && isNow(r));
-    if (current) return { text: 'In use until ' + formatTime(current.end_time), cssClass: 'in-use', holder: current.userName };
-    // live_status comes from the RFID readers: someone badged in without a reservation
-    if (resource.live_status === 'in_use') return { text: 'In use (checked in)', cssClass: 'in-use', holder: '' };
+    if (resource.db_status === 'maintenance') return { text: 'Under maintenance', cssClass: 'unavailable', holder: '' };
+    const current = reservations.find(r => (r.status === 'reserved' || r.status === 'checked_in') && r.resource_id === resource.id && r.starts_at <= new Date() && new Date() < r.ends_at);
+    // db_status 'in_use' is set by the RFID readers when someone checks in
+    if (resource.db_status === 'in_use' || (current && current.status === 'checked_in')) {
+        return { text: 'In use' + (current ? ' until ' + formatTime(current.end_time) : ''), cssClass: 'in-use', holder: current ? current.userName : '' };
+    }
+    if (current) return { text: 'Reserved until ' + formatTime(current.end_time), cssClass: 'reserved', holder: current.userName };
     return { text: 'Available', cssClass: 'available', holder: '' };
+}
+
+// Draws a color-coded day schedule (FR9): one row per resource, one cell per 30 minutes.
+// date = "YYYY-MM-DD". onPick = name of a page function, called as onPick(resourceId, "HH:MM")
+// when a free cell is clicked (leave it out for a view-only schedule).
+function drawSchedule(containerId, resources, reservations, date, onPick) {
+    const el = document.getElementById(containerId);
+    if (!resources.length) { el.innerHTML = '<p class="muted">Nothing to show.</p>'; return; }
+    const toMin = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+    const toText = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+    const first = Math.min(...resources.map(r => toMin(r.open_time)));
+    const last = Math.max(...resources.map(r => toMin(r.close_time)));
+    const slots = [];
+    for (let m = Math.floor(first / 30) * 30; m < last; m += 30) slots.push(m);
+
+    const now = new Date();
+    let html = '<table class="schedule"><thead><tr><th></th>' +
+        slots.map((m, i) => m % 60 === 0
+            ? `<th colspan="${slots.includes(m + 30) ? 2 : 1}">${formatTime(toText(m)).replace(':00', '')}</th>`
+            : (i === 0 ? '<th></th>' : '')).join('') + '</tr></thead><tbody>';
+    const active = reservations.filter(x => x.status === 'reserved' || x.status === 'checked_in');
+    for (const r of resources) {
+        html += `<tr><th>${esc(r.name)}</th>`;
+        for (const m of slots) {
+            const start = new Date(`${date}T${toText(m)}:00`), end = new Date(start.getTime() + 30 * 60000);
+            const booking = active.find(x => x.resource_id === r.id && x.starts_at < end && x.ends_at > start);
+            const isNowSlot = start <= now && now < end;
+            let state = 'available', label = 'Available';
+            if (m < toMin(r.open_time) || m >= toMin(r.close_time)) { state = 'closed'; label = 'Closed'; }
+            else if (r.db_status === 'maintenance') { state = 'unavailable'; label = 'Under maintenance'; }
+            else if ((booking && booking.status === 'checked_in') || (isNowSlot && r.db_status === 'in_use')) { state = 'in-use'; label = 'In use'; }
+            else if (booking) { state = 'reserved'; label = 'Reserved'; }
+            else if (end <= now) { state = 'past'; label = 'Past'; }
+            const who = booking && booking.userName !== 'Reserved' ? ' – ' + booking.userName : '';
+            const title = `${r.name}, ${formatTime(toText(m))}: ${label}${who}`;
+            const click = state === 'available' && onPick ? ` onclick="${onPick}('${r.id}','${toText(m)}')"` : '';
+            html += `<td class="slot ${state}${isNowSlot ? ' now' : ''}" title="${esc(title)}"${click}></td>`;
+        }
+        html += '</tr>';
+    }
+    html += '</tbody></table>';
+    html += `<p class="legend">
+        <span class="slot available"></span> Available
+        <span class="slot reserved"></span> Reserved
+        <span class="slot in-use"></span> In use
+        <span class="slot unavailable"></span> Under maintenance
+        <span class="slot closed"></span> Closed / past</p>`;
+    el.innerHTML = html;
 }
 
 // Colors the page with the organization's brand color
@@ -62,9 +113,14 @@ function applyBranding(org) {
 function showHeader(session, currentPage) {
     const { user, org } = session;
     applyBranding(org);
-    const links = user.role === 'admin'
-        ? [['adminDashboard.html', 'Dashboard'], ['adminResources.html', 'Resources']]
+    const adminPage = currentPage.startsWith('admin');
+    const links = adminPage
+        ? [['adminDashboard.html', 'Dashboard'], ['adminResources.html', 'Resources'], ['adminUsage.html', 'Usage']]
         : [['userDashboard.html', 'Home'], ['userReserve.html', 'Reserve']];
+    // Admins can flip between the admin and member views (FR27)
+    if (user.role === 'admin') {
+        links.push(adminPage ? ['userDashboard.html', '⇄ Member view'] : ['adminDashboard.html', '⇄ Admin view']);
+    }
     document.querySelector('header').innerHTML = `
         ${org.logo ? `<img src="${esc(org.logo)}" alt="logo">` : ''}
         <span class="title">${esc(org.title || org.name)}</span>

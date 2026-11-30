@@ -158,3 +158,23 @@ th { color: #666; font-weight: 600; }
 .unavailable { 
   color: #dc2626; 
 }
+.reserved {
+  color: #1d4ed8;
+}
+
+/* Availability schedule (FR9) */
+table.schedule { border-collapse: separate; border-spacing: 2px; }
+table.schedule th { font-size: .75rem; font-weight: normal; padding: 2px 0; text-align: left; border: 0; white-space: nowrap; }
+table.schedule tbody th { text-align: right; font-weight: 600; color: #222; }
+.slot { width: 18px; min-width: 18px; height: 26px; padding: 0; border: 0; border-radius: 3px; }
+.slot.available { background: #bbf7d0; }
+td.slot.available { cursor: pointer; }
+td.slot.available:hover { background: #4ade80; }
+.slot.reserved { background: #93c5fd; }
+.slot.in-use { background: #fcd34d; }
+.slot.unavailable { background: #fca5a5; }
+.slot.closed, .slot.past { background: #e5e7eb; }
+td.slot.now { outline: 2px solid #222; }
+.legend { font-size: .85rem; color: #444; }
+.legend .slot { display: inline-block; width: 14px; min-width: 14px; height: 14px; vertical-align: middle; margin: 0 4px 0 12px; }
+[hidden] { display: none !important; }

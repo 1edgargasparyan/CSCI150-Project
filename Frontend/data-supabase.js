@@ -159,9 +159,10 @@ async function finishLogin(orgId, role) {
     await signOutOnly();
     throw new Error(`${email} isn't a member of this organization. Ask an admin to add this Google account.`);
   }
-  if (toWebRole(membership.role) !== role) {
+  // Admins may also use Member login (they can switch views later). Members can't use Admin login.
+  if (role === 'admin' && membership.role !== 'admin') {
     await signOutOnly();
-    throw new Error(role === 'admin' ? `${email} is not an admin here. Use Member login.` : `${email} is an admin here. Use Admin login.`);
+    throw new Error(`${email} is not an admin here. Use Member login.`);
   }
   sessionStorage.setItem(ORG_KEY, orgId);
   return (await buildSession(authUser, membership)).user;
@@ -182,9 +183,10 @@ async function getSession() {
 }
 
 // role → { user, org }. Sends the visitor back to the home page if they aren't allowed here.
+// Member pages ('user') are open to admins too, so an admin can switch to the member view (FR27).
 async function requireLogin(role) {
   const session = await getSession();
-  if (!session || session.user.role !== role) {
+  if (!session || (role === 'admin' && session.user.role !== 'admin')) {
     location.href = 'home.html';
     return new Promise(() => {}); // stop the page while it leaves
   }
@@ -230,6 +232,16 @@ async function listUsers(orgId) {
     name: (i.full_name || i.email) + ' (invited – hasn\'t signed in yet)',
     email: i.email, role: toWebRole(i.role), pending: true
   }));
+  // RFID card for each person (FR20). Admins can read their members' cards.
+  const ids = people.map(p => p.id);
+  if (ids.length) {
+    const cards = await sb.from('rfid_cards').select('uid, user_id').in('user_id', ids);
+    check(cards.error);
+    for (const p of people) {
+      const card = cards.data.find(c => c.user_id === p.id);
+      p.card_uid = card ? card.uid : '';
+    }
+  }
   const order = p => (p.pending ? 2 : p.role === 'admin' ? 0 : 1);
   return people.concat(invited).sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
 }
@@ -256,6 +268,18 @@ async function removeUser(userId) {
     return;
   }
   const { error } = await sb.rpc('remove_member', { p_org: orgId, p_user: userId });
+  check(error);
+}
+
+// orgId, userId, cardUid → links that RFID card to the person (replaces their old card)
+async function assignCard(orgId, userId, cardUid) {
+  const { error } = await sb.rpc('assign_card', { p_org: orgId, p_user: userId, p_uid: cardUid });
+  check(error);
+}
+
+// orgId, userId → takes the person's RFID card away (the card can then go to someone else)
+async function unassignCard(orgId, userId) {
+  const { error } = await sb.rpc('unassign_card', { p_org: orgId, p_user: userId });
   check(error);
 }
 
@@ -323,7 +347,8 @@ async function listReservations({ orgId, userId, resourceId, date }) {
   if (date) {
     const dayStart = new Date(`${date}T00:00:00`);
     const dayEnd = new Date(dayStart); dayEnd.setDate(dayEnd.getDate() + 1);
-    query = query.gte('starts_at', dayStart.toISOString()).lt('starts_at', dayEnd.toISOString());
+    // anything that overlaps that day (a 2-day equipment booking shows on both days)
+    query = query.lt('starts_at', dayEnd.toISOString()).gt('ends_at', dayStart.toISOString());
   }
   const { data, error } = await query.order('starts_at');
   check(error);
@@ -332,6 +357,7 @@ async function listReservations({ orgId, userId, resourceId, date }) {
     return {
       id: r.id, org_id: r.org_id, resource_id: r.resource_id, user_id: r.user_id,
       date: start.date, start_time: start.time, end_time: end.time, status: r.status,
+      starts_at: new Date(r.starts_at), ends_at: new Date(r.ends_at),
       resourceName: (r.resources && r.resources.name) || 'Deleted resource',
       // members can only see their own name; other people's bookings show as "Reserved"
       userName: (r.profiles && (r.profiles.full_name || r.profiles.email)) || 'Reserved'
@@ -375,4 +401,54 @@ async function cancelReservation(reservationId) {
     .eq('id', reservationId).select('id');
   check(error);
   if (!data || !data.length) throw new Error("This reservation can't be cancelled (it may have already started).");
+}
+
+// ================= Usage logs (admin, FR18) =================
+
+// { orgId, resourceId?, userId?, from?, to?, page } → { rows, total }, newest first, 50 per page.
+// from / to are "YYYY-MM-DD" (both days included).
+// Each row: { id, resourceName, userName, userEmail, checkIn, checkOut, noCheckout, reserved }
+const USAGE_PAGE_SIZE = 50;
+async function listUsageLogs({ orgId, resourceId, userId, from, to, page = 0 }) {
+  let query = sb.from('usage_logs')
+    .select('id, checked_in_at, checked_out_at, no_checkout, reservation_id, resources(name), profiles(full_name, email)', { count: 'exact' })
+    .eq('org_id', orgId);
+  if (resourceId) query = query.eq('resource_id', resourceId);
+  if (userId) query = query.eq('user_id', userId);
+  if (from) query = query.gte('checked_in_at', new Date(`${from}T00:00:00`).toISOString());
+  if (to) {
+    const end = new Date(`${to}T00:00:00`); end.setDate(end.getDate() + 1);
+    query = query.lt('checked_in_at', end.toISOString());
+  }
+  const first = page * USAGE_PAGE_SIZE;
+  const { data, error, count } = await query.order('checked_in_at', { ascending: false }).range(first, first + USAGE_PAGE_SIZE - 1);
+  check(error);
+  const rows = data.map(u => ({
+    id: u.id,
+    resourceName: (u.resources && u.resources.name) || 'Deleted resource',
+    userName: (u.profiles && (u.profiles.full_name || u.profiles.email)) || 'Unknown',
+    userEmail: (u.profiles && u.profiles.email) || '',
+    checkIn: fromTimestamp(u.checked_in_at),
+    checkOut: u.checked_out_at ? fromTimestamp(u.checked_out_at) : null,
+    noCheckout: u.no_checkout,
+    reserved: !!u.reservation_id
+  }));
+  return { rows, total: count || 0 };
+}
+
+// ================= Live updates (FR14) =================
+
+// orgId, callback → calls callback() whenever a resource, reservation or usage log in this
+// organization changes (an RFID check-in, someone booking, an admin edit...), so the page can redraw.
+// Also calls it every 30 seconds, so "Reserved" turns into "In use" etc. as time passes.
+function liveUpdates(orgId, callback) {
+  let timer = null;
+  const soon = () => { clearTimeout(timer); timer = setTimeout(callback, 300); }; // many changes at once → one redraw
+  const filter = 'org_id=eq.' + orgId;
+  sb.channel('live-' + orgId)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'resources', filter }, soon)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations', filter }, soon)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'usage_logs', filter }, soon)
+    .subscribe();
+  setInterval(callback, 30000);
 }
