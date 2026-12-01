@@ -7,12 +7,13 @@
 #include <WiFiClientSecure.h> // Loads cryptography to handle TLS 1.3 encryption
 #include <HTTPClient.h> // Packages data into standard formats to send to backend
 
-
 // Hardware Pins
 #define LED_GREEN_PIN 25 // Defines the green LED pin as 25
 #define LED_RED_PIN   26 // Defines the red LED pin as 26
 #define BUZZER_PIN    18 // Defines the buzzer pin as 18
-#define TOUCH_PIN     4  // Defines the capacitive touch pin as 4
+#define TOUCH_PIN     27  // Defines the capacitive touch pin as 4
+
+
 
 
 // Screen Settings
@@ -20,9 +21,13 @@
 #define SCREEN_HEIGHT 64 // OLED display pixel height
 
 
+
+
 // Create the screen and NFC reader objects
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1); // Create display object
 Adafruit_PN532 nfc(-1, -1); // Create RFID object with no interrupts
+
+
 
 
 // Network & System Variables
@@ -33,30 +38,41 @@ const char* API_URL = "https://ciybtljbqogoknnfffmv.supabase.co/rest/v1/rpc/hand
 const char* API_KEY = "sb_publishable_d4fOjaAWNwHum95wAwSI4A_mfLh0XWQ"; // Backend AUTH key
 const char* DEVICE_KEY = "11793a265dfd9b1c34f85d8d711b934a46fa00d9932ad847"; // Device key
 
+
+
+
 // Track whether we are checking out a room, equipment, or registering
 enum SystemMode { MODE_ROOM, MODE_EQUIPMENT, MODE_REGISTER };
 SystemMode currentMode = MODE_ROOM;
+
+
 
 
 // Touch sensor sensitivity threshold
 const int TOUCH_THRESHOLD = 400;
 
 
+
+
 // Function Declarations
 void updateDisplay(String mainMsg, String subMsg);
+void showIdleScreen();
 void playSuccessBeep();
 void playDeniedBeep();
 void handleTouchToggle();
 void handleRFIDScan();
 String scanCardNonBlocking(unsigned long timeoutMillis);
-bool sendBackendRequest(String userUID, String equipmentUID, SystemMode mode);
+int sendBackendRequest(String userUID, String equipmentUID, String &message);
+
+
 
 
 // Setup runs when ESP turns on
 void setup()
 {
   Serial.begin(115200); // Default speed
-  
+
+
   // Set pins to output mode
   pinMode(LED_GREEN_PIN, OUTPUT);
   pinMode(LED_RED_PIN, OUTPUT);
@@ -65,13 +81,16 @@ void setup()
 
   // Start the I2C clock/bus for the screen and reader
   Wire.begin();
-  
+
+
   // Turn on the screen
   if(!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) // Initialize display at address 0x3C
   {
     while(true); // Stop if screen fails
   }
-  
+  Wire.setClock(100000);
+
+
   // Turn on the NFC reader
   nfc.begin();
   if (!nfc.getFirmwareVersion()) // Ping the PN532
@@ -89,10 +108,13 @@ void setup()
   {
     delay(500);
   }
-  
+
+
   // Show the starting screen
-  updateDisplay("Tap to Check In", "Room Access Active");
+  showIdleScreen();
 }
+
+
 
 
 // Main loop
@@ -106,29 +128,27 @@ void loop()
   {
     updateDisplay("NO NETWORK", "Reconnecting...");
     WiFi.disconnect();
-    WiFi.reconnect(); 
-    
-    while (WiFi.status() != WL_CONNECTED)  
+    WiFi.reconnect();
+
+
+    while (WiFi.status() != WL_CONNECTED)
     {
-      delay(500);
+      // Flash the red LED while there is no network
+      digitalWrite(LED_RED_PIN, HIGH);
+      delay(250);
+      digitalWrite(LED_RED_PIN, LOW);
+      delay(250);
     }
-    
-    if (currentMode == MODE_ROOM)
-    {
-      updateDisplay("Tap to Check In", "Room Access Active");
-    }
-    else if (currentMode == MODE_EQUIPMENT)
-    {
-      updateDisplay("Tap ID card", "Equipment Station");
-    }
-    else
-    {
-      updateDisplay("Tap New ID", "Admin Reg. Mode");
-    }
+
+
+    showIdleScreen();
   }
+
 
   delay(50); // Short delay for stability
 }
+
+
 
 
 // Mode Switch Logic
@@ -136,11 +156,11 @@ void handleTouchToggle()
 {
   static unsigned long lastTouchTime = 0;
   static bool wasTouched = false;
-  
+
+
   // Read the bare jumper wire
   int touchValue = touchRead(TOUCH_PIN);
-
-
+ 
   // If touched and 400 milliseconds have passed (debouncing)
   if (touchValue < TOUCH_THRESHOLD && !wasTouched && (millis() - lastTouchTime > 400))
   {
@@ -152,19 +172,18 @@ void handleTouchToggle()
     if (currentMode == MODE_ROOM)
     {
       currentMode = MODE_EQUIPMENT;
-      updateDisplay("Tap ID card", "Equipment Station");
     }
     else if (currentMode == MODE_EQUIPMENT)
     {
       currentMode = MODE_REGISTER;
-      updateDisplay("Tap New ID", "Admin Reg. Mode");
     }
     else
     {
       currentMode = MODE_ROOM;
-      updateDisplay("Tap to Check In", "Room Access Active");
     }
-    
+    showIdleScreen();
+
+
     tone(BUZZER_PIN, 2000, 50); // Play a click sound
   }
   else if (touchValue >= TOUCH_THRESHOLD)
@@ -174,11 +193,13 @@ void handleTouchToggle()
 }
 
 
+
+
 // RFID Scanning
 void handleRFIDScan()
 {
   // Wait for a user to tap their ID card
-  String userUID = scanCardNonBlocking(100); // Scan card with 100ms timeout
+  String userUID = scanCardNonBlocking(500);  // Scan card with 100ms timeout
   String equipmentUID = "";
   if (userUID == "")
   {
@@ -189,11 +210,25 @@ void handleRFIDScan()
   tone(BUZZER_PIN, 3000, 20); // Play click sound
 
 
+  // Register Mode: just show the card ID.
+  // The admin types it into the "RFID card ID" box on the website's People table.
+  if (currentMode == MODE_REGISTER)
+  {
+    Serial.println("Card ID: " + userUID);
+    playSuccessBeep();
+    updateDisplay("Card ID:", userUID);
+    delay(5000); // Leave it up long enough to copy down
+    showIdleScreen();
+    return;
+  }
+
+
   // Equipment Scan Logic
   if (currentMode == MODE_EQUIPMENT)
   {
     unsigned long scanStartTime = millis();
     bool equipmentScanned = false;
+
 
     // Give the user 10 seconds to scan the equipment tag
     while (millis() - scanStartTime < 10000)
@@ -204,8 +239,9 @@ void handleRFIDScan()
 
 
       // Try to read a second tag
-      equipmentUID = scanCardNonBlocking(200);
-      
+      equipmentUID = scanCardNonBlocking(500); 
+
+
       // Check if tag scanned and it is not the UID
       if (equipmentUID != "" && equipmentUID != userUID)
       {
@@ -221,7 +257,7 @@ void handleRFIDScan()
     {
       updateDisplay("Timed out", "Start again");
       delay(2000);
-      updateDisplay("Tap ID card", "Equipment Station");
+      showIdleScreen();
       return; // Cancel checkout
     }
   }
@@ -229,44 +265,166 @@ void handleRFIDScan()
 
   // Process the Data
   updateDisplay("PROCESSING...", "Sending Data...");
-  
-  bool backendApproved = sendBackendRequest(userUID, equipmentUID, currentMode);
 
-  if (backendApproved)
+
+  // message = what the backend says, e.g. "Checked in", "Checked out", "Room is reserved"
+  String message;
+  int code = sendBackendRequest(userUID, equipmentUID, message);
+
+
+  if (code == 200)
   {
     // Success Workflow
     digitalWrite(LED_GREEN_PIN, HIGH);
     playSuccessBeep();
-    
-    if (currentMode == MODE_ROOM)
-    {
-      updateDisplay("Checked in", "Success");
-    }
-    else if (currentMode == MODE_EQUIPMENT)
-    {
-      updateDisplay("Checked out", "Success");
-    }
-    else
-    {
-      updateDisplay("Registered", "ID Added");
-    }
-    
+    updateDisplay(message, "Success");
     delay(2000); // Leave screen on for 2 seconds
     digitalWrite(LED_GREEN_PIN, LOW);
   }
-  else
+  else if (code == 403)
   {
     // Denied Workflow
     digitalWrite(LED_RED_PIN, HIGH);
     playDeniedBeep();
-    updateDisplay("Not authorized", "Access Denied");
-    
+    updateDisplay(message, "Access Denied");
     delay(2000); // Leave screen on for 2 seconds
     digitalWrite(LED_RED_PIN, LOW);
+  }
+  else
+  {
+    // Could not reach the backend: flash the red LED
+    updateDisplay("Network error", "Try again");
+    for (int i = 0; i < 4; i++)
+    {
+      digitalWrite(LED_RED_PIN, HIGH);
+      delay(250);
+      digitalWrite(LED_RED_PIN, LOW);
+      delay(250);
+    }
   }
 
 
   // Return to the starting screen
+  showIdleScreen();
+}
+
+
+
+
+// Read card and return a string
+String scanCardNonBlocking(unsigned long timeoutMillis)
+{
+  uint8_t uid[7]; // MIFARE UID length
+  uint8_t uidLength;
+
+
+  // Ask PN532 coil if it sees a card
+  if (nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLength, timeoutMillis))
+  {
+    String uidString = "";
+
+
+    // Convert the raw bytes into a hexadecimal string
+    for (uint8_t i = 0; i < uidLength; i++) // Cycle through each byte
+    {
+      if (uid[i] < 0x10) uidString += "0"; // Include leading 0 if less than 16
+      uidString += String(uid[i], HEX); // Creates the string
+    }
+
+
+    uidString.toUpperCase(); // Sets all hex as uppercase
+    return uidString;
+  }
+
+
+  return ""; // Return empty if nothing is found
+}
+
+
+
+
+// Sends the scan to the backend.
+// Returns the HTTP code (200 = OK, 403 = denied, 0 or less = no connection)
+// and puts the backend's message into 'message'.
+int sendBackendRequest(String userUID, String equipmentUID, String &message)
+{
+  WiFiClientSecure client;
+
+
+  client.setInsecure();
+  HTTPClient http;
+
+
+  // Initialize the target URL
+  http.begin(client, API_URL);
+
+
+  // Attach HTTP Headers
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("apikey", API_KEY);
+  http.addHeader("Authorization", String("Bearer ") + API_KEY);
+
+
+  // Construct the JSON Payload
+  String payload = "{\"card_uid\":\"" + userUID + "\",";
+  payload += "\"reader_id\":\"" + READER_ID + "\",";
+  payload += "\"device_key\":\"" + String(DEVICE_KEY) + "\"";
+
+
+  if (equipmentUID != "")
+  {
+    payload += ",\"equipment_uid\":\"" + equipmentUID + "\"";
+  }
+
+
+  payload += "}";
+
+
+  // Send the POST request and capture the server's response code
+  int httpResponseCode = http.POST(payload);
+
+
+  // The backend replies like {"ok":true,"message":"Checked in"}
+  String response = "";
+  if (httpResponseCode > 0)
+  {
+    response = http.getString();
+  }
+
+
+  Serial.print("Server Response: ");
+  Serial.print(httpResponseCode);
+  Serial.print(" ");
+  Serial.println(response);
+
+
+  // Free up the ESP32's RAM
+  http.end();
+
+
+  // Pull out the text between "message":" and the next "
+  message = "Unknown error";
+  int start = response.indexOf("\"message\"");
+  if (start >= 0)
+  {
+    start = response.indexOf("\"", response.indexOf(":", start)) + 1;
+    int end = response.indexOf("\"", start);
+    if (start > 0 && end > start)
+    {
+      message = response.substring(start, end);
+    }
+  }
+
+
+  return httpResponseCode;
+}
+
+
+
+
+// Starting screen for the current mode
+void showIdleScreen()
+{
   if (currentMode == MODE_ROOM)
   {
     updateDisplay("Tap to Check In", "Room Access Active");
@@ -282,94 +440,14 @@ void handleRFIDScan()
 }
 
 
-// Read card and return a string
-String scanCardNonBlocking(unsigned long timeoutMillis)
-{
-  uint8_t uid[7]; // MIFARE UID length
-  uint8_t uidLength;
-  
-  // Ask PN532 coil if it sees a card
-  if (nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLength, timeoutMillis))
-  {
-    String uidString = "";
-    
-    // Convert the raw bytes into a hexadecimal string
-    for (uint8_t i = 0; i < uidLength; i++) // Cycle through each byte
-    {
-      if (uid[i] < 0x10) uidString += "0"; // Include leading 0 if less than 16
-      uidString += String(uid[i], HEX); // Creates the string
-    }
-    
-    uidString.toUpperCase(); // Sets all hex as uppercase
-    return uidString;
-  }
-  
-  return ""; // Return empty if nothing is found
-}
 
-bool sendBackendRequest(String userUID, String equipmentUID, SystemMode mode)
-{
-  WiFiClientSecure client;
-  
-  client.setInsecure(); 
-  HTTPClient http;
-  
-  // Initialize the target URL
-  http.begin(client, API_URL);
-  
-  // Attach HTTP Headers
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("apikey", API_KEY); 
-  http.addHeader("Authorization", String("Bearer ") + API_KEY);
-
-  // Convert Enum to String for the payload
-  String modeStr;
-  if (mode == MODE_ROOM)
-  {
-    modeStr = "room";
-  }
-  else if (mode == MODE_EQUIPMENT)
-  {
-    modeStr = "equipment";
-  }
-  else
-  {
-    modeStr = "register";
-  }
-
-  // Construct the JSON Payload
-  String payload = "{\"card_uid\":\"" + userUID + "\",";
-  payload += "\"reader_id\":\"" + READER_ID + "\",";
-  payload += "\"device_key\":\"" + String(DEVICE_KEY) + "\",";
-  payload += "\"mode\":\"" + modeStr + "\"";
-  
-  if (equipmentUID != "")
-  {
-    payload += ",\"equipment_uid\":\"" + equipmentUID + "\"";
-  }
-  
-  payload += "}";
-  Serial.println(payload);   // TEMP: shows exactly what's sent
-
-
-  // Send the POST request and capture the server's response code
-  int httpResponseCode = http.POST(payload);
-  
-  Serial.print("Server Response: ");
-  Serial.println(httpResponseCode);
-
-  // Free up the ESP32's RAM
-  http.end();
-
-  // 200 (OK) or 201 (Created) means the backend authorized the transaction
-  return (httpResponseCode == 200 || httpResponseCode == 201);
-}
 
 // OLED and Buzzer Controls
 void updateDisplay(String mainMsg, String subMsg)
 {
   display.clearDisplay();
-  
+
+
   // Draw the top banner
   display.fillRect(0, 0, SCREEN_WIDTH, 16, SSD1306_WHITE); // Create white rectangle border
   display.setTextColor(SSD1306_BLACK); // Black text
